@@ -1,54 +1,66 @@
-# Technical Report: Illiquid Asset Valuation & Uncertainty Calibration
+# Problem 2 – Illiquid Asset Valuation & Uncertainty Calibration
 
-- **Candidate:** Shruti Gajanan Mehkarkar
-- **Institution & Roll No.:** VIT Bhopal University | `23BAI10242`
-- **Repository:** `https://github.com/mehkarkarshruti/yubi-challenge-2`
-- **Target Commit:** Final HEAD of `main` (submitted to coordinator)
+**Candidate Name:** Shruti Mehkarkar
 
-## 1. Problem Formulation & Assumptions
-Illiquid corporate bonds trade infrequently, producing stale, heteroscedastic observed marks whose variance grows with `days_since_last_trade`, duration, and `bid_ask_spread_bps`. We predict fair value $y \in \mathbb{R}_+$ from contractual terms, credit rating, sector, issue size, staleness, bid-ask width, and `observed_price`. When `true_price` is unobserved (e.g., out-of-sample CSV mode), we calibrate against noisy subsequent trade marks (`observed_price`) while masking `observed_price` features to prevent target leakage. We assume exchangeability across nominal splits (`train=1800`, `cal=600`, `test=600`, `seed=42`) and stress-test under a +50 bps curve shift and nonlinear spread widening (`n=500`).
+**Institution & Roll Identifier:** VIT Bhopal University | 23BAI10242
 
-## 2. Fixed-Income Pricing & Risk Engine (`src/fixed_income_math.py`)
-`YieldCurve` and `BondSpec` implement continuous-compounded zero-curve discounting, payment-schedule generation, Brent root-finding (`ytm_from_price`, `z_spread_from_price`), and analytical risk sensitivities (Macaulay/modified duration, DV01, convexity), satisfying `1e-6` round-trip parity, strict price-yield monotonicity, par pricing, and finite-difference DV01 agreement.
+**GitHub Repository Link:** https://github.com/mehkarkarshruti/yubi-challenge-2
 
-## 3. Hybrid Valuation Architecture (`src/valuation_model.py`) & UI (`N/A, CLI`)
-`HybridValuationModel` pairs a vectorized analytical baseline $f_{\text{base}}(x, \mathcal{C})$ with `HistGradientBoostingRegressor` residual learning:
-$$\hat{y}(x) = f_{\text{base}}(x, \mathcal{C}) + \hat{r}_{\text{SE}}(x), \qquad \hat{q}_\tau(x) = f_{\text{base}}(x, \mathcal{C}) + \hat{r}_\tau(x)$$
-for $\tau \in \{0.025, 0.05, 0.95, 0.975\}$ (`loss="quantile"`). Inputs are sanitized/clipped and quantiles are post-processed via `np.maximum.accumulate` for monotonicity and zero `NaN`/`Inf` outputs. Interface is CLI-only (`N/A, CLI`).
+**Target Commit Hash:** 4c67e47ee37f775243fc722d2d80f227ebe65152
 
-## 4. Distribution-Free Conformal Calibration (`src/conformal_calibrator.py`)
-On the held-out calibration split ($n=600$), finite-sample quantiles are computed at $k = \lceil (n+1)(1-\alpha) \rceil$ for $\alpha \in \{0.10, 0.05\}$, returning `np.inf` when $k > n$ and preserving `+inf` upper bounds in `_finalize_bounds`:
-- **SCP (`SplitConformalCalibrator`)**: Residual score $|y_i - \hat{y}_i|$ (constant width).
-- **CQR (`CQRCalibrator`)**: Adaptive score $\max(\hat{q}_{\alpha/2,i} - y_i, y_i - \hat{q}_{1-\alpha/2,i})$.
-- **Mondrian (`MondrianConformalCalibrator`)**: Stratifies scores by `liquidity_tier` with global-quantile fallback.
+## 1. Problem Definition
+Illiquid corporate bonds trade rarely, so marks are stale and noisy, with variance growing in staleness, duration and bid-ask width. The engine must output a fair-value point estimate plus a prediction interval with a mathematically sound coverage guarantee, including per liquidity tier (`liquid`, `semi_liquid`, `illiquid`), and must never emit NaN/Inf.
 
-## 5. Empirical Results & Latency Benchmarks (`Total Runtime=8.56s` in Docker)
-**Point Accuracy**:
-- **Nominal (`n=600`)**: Analytical Baseline `MAE=4.0861`, `RMSE=5.3471`, `R^2=0.7609` vs. Hybrid HistGBT **`MAE=1.3254`**, **`RMSE=1.7943`**, **`R^2=0.9731`**.
-- **Stressed (`n=500`, +50 bps)**: Analytical Baseline `MAE=21.8035`, `RMSE=24.7170`, `R^2=-2.0419` vs. Hybrid HistGBT **`MAE=13.1978`**, **`RMSE=16.4907`**, **`R^2=-0.3540`**.
+## 2. Solution Approach with Use Case
+1. User runs `make run`: a seeded illiquid-bond market is generated (or a CSV is supplied via `--input`).
+2. An analytical price is computed from a zero curve plus rating spread.
+3. A gradient-boosted model learns the residual and conditional quantiles.
+4. Conformal calibrators on a held-out split turn these into intervals with finite-sample coverage.
+5. A report prints accuracy, coverage, width, Winkler score and latency, nominal vs stressed.
 
-**Uncertainty & Latency Summary**:
+**Trade-off:** conformal prediction needs a dedicated calibration split (n=600) and assumes exchangeability, but needs no distributional assumptions. Under regime shift it loses coverage (Section 6).
 
-| Method | Regime & Level | MargCov | IlliqCov | Mean Width | Winkler Score | p50 Latency |
-|---|---|---:|---:|---:|---:|---|
-| Uncal. Gaussian | Nominal / Stressed | — | — | Constant | Higher | ~16–22 ms |
-| Uncal. Quantile | Nominal / Stressed | — | — | Narrowest | Higher | ~39–46 ms |
-| SCP | Stressed 95% | — | — | Constant | 381.029 | ~15–18 ms |
-| CQR | Nominal / Stressed | — | — | Adaptive | Lower | ~39–47 ms |
-| Mondrian (SCP) | Nominal / Stressed | — | — | Tier-scaled | Lower | ~15–18 ms |
-| **Mondrian (CQR)** | **Nominal 90%** | **0.932** | **0.926** | **6.623** | **7.931** | **~42–47 ms** |
-| **Mondrian (CQR)** | **Nominal 95%** | **0.975** | **0.977** | **8.895** | **9.814** | **~42–47 ms** |
-| **Mondrian (CQR)** | **Stressed 95%** | **0.318** | **0.323** | **15.982** | **253.550** | **~40–47 ms** |
+## 3. User Interface
+CLI only: `python -m src.main [--input data.csv]`. Without `true_price`, `observed_price` is the target and is masked from features to prevent leakage.
 
-## 6. Invariants, Edge Cases & Stress/Scalability Trade-offs
-All **32** invariant tests pass (math parity, 12-seed mean coverage, `np.inf` small-sample fallback, CSV leakage masking, extreme inputs, empty/single-row DataFrames, unseen tiers, identical scores). Vectorized NumPy cash-flow discounting + HistGBT histogram binning scales ~10x faster than row-by-row pricing. Under stressed spread shifts, exchangeability breaks (`MargCov=0.318`), though Mondrian CQR cuts Winkler penalty by **~33%** vs. SCP (`253.550` vs. `381.029`); restoring full stressed coverage requires Adaptive Conformal Inference (ACI) or online regime-conditional curves.
+## 4. System Architecture & Technical Approach
+**Formulation:** `ŷ(x) = f_base(x) + r̂(x)`, where `f_base` discounts cash flows at `exp(-(r(t)+s_rating)t)` on a synthetic zero curve. `r̂` is a `HistGradientBoostingRegressor` on `y − f_base`. Quantile models at τ ∈ {0.025, 0.05, 0.95, 0.975} give `q̂τ = f_base + r̂τ`, made non-crossing with `np.maximum.accumulate`.
 
-## 7. Reproducibility & Verification
-`make run` and `make test` execute deterministically (`seed=42`) in Docker using `requirements.lock` (`Total Runtime=8.56s`, `32/32` tests).
+**Conformal methods** (rank `k = ⌈(n+1)(1−α)⌉`; score quantile is +∞ if `k > n`):
+- SCP: score `|y − ŷ|`, constant-width interval.
+- CQR: score `max(q̂lo − y, y − q̂hi)`, adaptive width.
+- Mondrian: per-tier quantiles, global fallback for small or unseen tiers.
+
+**Why:** boosted trees handle mixed categorical/numeric features and heteroscedasticity cheaply. Cash flows are discounted via a padded NumPy matrix, not per-row loops. Brent root-finding gives YTM and Z-spread.
+
+## 5. Invariants, Concurrency & Edge Conditions
+32 tests (Docker, all passing):
+- Price↔YTM and price↔Z-spread round trips within 1e-6; par pricing; strict price-yield monotonicity; DV01 equals finite difference.
+- Mean coverage ≥ 1−α−0.01 across 12 seeds (SCP, CQR, Mondrian); interval width non-decreasing as α falls; illiquid-tier coverage.
+- `k > n` returns +∞ (no silent under-coverage).
+- NaN/±Inf marks, unknown rating/sector/tier, extreme staleness, empty and single-row frames, identical scores.
+- Same seed gives identical metrics; CSV mode masks `observed_price`.
+
+## 6. Empirical Benchmarks
+Environment: Docker `python:3.11.11-slim`, `requirements.lock`, seed 42; train 1800 / cal 600 / test 600; stressed 500 (+50 bps curve, widened spreads and staleness; baseline priced on the live curve). Runtime 8.56 s.
+
+| Regime | Method | MargCov | IlliqCov | Width | Winkler | p50 ms |
+|---|---|---:|---:|---:|---:|---:|
+| Nominal 90% | SCP | 0.927 | 0.891 | 6.704 | 8.264 | 11.3 |
+| Nominal 90% | Mondrian CQR | 0.932 | 0.926 | 6.623 | 7.931 | 50.7 |
+| Nominal 95% | Mondrian CQR | 0.975 | 0.977 | 8.895 | 9.814 | 29.9 |
+| Stressed 95% | SCP | 0.190 | 0.180 | 8.523 | 381.0 | 10.6 |
+| Stressed 95% | Mondrian CQR | 0.318 | 0.323 | 15.982 | 253.6 | 27.9 |
+
+Point accuracy, nominal: baseline MAE 4.086 / R² 0.761 vs hybrid MAE 1.325 / R² 0.973. Stressed: baseline MAE 21.80 / R² −2.04 vs hybrid MAE 13.20 / R² −0.35. Mondrian CQR cuts stressed 95% Winkler by about 33% vs SCP. Latency is p50 over 6 runs on 600 bonds.
+
+## 7. Trade-Off Analysis & Scalability Limits
+- **Stress failure:** the shift breaks exchangeability, so nominal calibration under-covers (0.32 at 95%). Remedy: Adaptive Conformal Inference, updating α online from realized miscoverage, or regime-conditional recalibration.
+- **Mondrian vs SCP:** better tier coverage, but small tiers get noisy quantiles (hence +∞ and fallback rules).
+- **10× scale:** bottlenecks are the per-row Brent loop in the data generator, the per-row Python lookup in tier assignment, and five boosted models at inference. Remedy: vectorized solvers, integer tier codes, and batched stateless inference workers with cached calibration quantiles.
 
 ## 8. AI Assistance Audit Log
-Built with **Google Antigravity (Gemini)** and **Claude**. Concrete AI bugs caught and fixed during review:
-1. `_conformal_quantile` originally clamped index to `n-1` when `k > n` instead of returning `np.inf`.
-2. Stressed benchmark initially evaluated baseline pricing on the nominal curve instead of the live `+50 bps` stressed curve.
-3. CSV `--input` fallback initially aliased `true_price = observed_price` without masking `observed_price` input features, causing target leakage.
-4. Added `COPY README.md ./` to `Dockerfile`, pinned `requirements.lock`, and vectorized discounting (`56.65s` $\to$ `8.56s`).
+**Tools:** Google Antigravity (Gemini 4 Hydrogen, medium) for scaffolding and code; Claude (Anthropic) for review.
+1. **Quantile clamp bug:** `_conformal_quantile` clamped the index to `n−1` when `k > n`, silently breaking the coverage guarantee for small tiers. Found in review; now returns +∞, tested by `test_small_sample_infinite_conformal_bound`.
+2. **Stressed-curve mismatch:** stressed data was priced on a +50 bps curve but the baseline used the nominal curve, inflating error by construction. Fixed by passing the live curve through prediction.
+3. **CSV leakage:** `--input` without `true_price` used `observed_price` as both target and feature. Fixed with feature masking and a test.
