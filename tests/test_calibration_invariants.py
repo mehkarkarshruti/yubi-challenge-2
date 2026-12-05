@@ -6,6 +6,7 @@ import numpy as np
 import pytest
 
 from src.benchmarks import run_benchmark_suite
+from src.main import _load_csv_dataset
 from src.conformal_calibrator import (
     CQRCalibrator,
     MondrianConformalCalibrator,
@@ -264,3 +265,34 @@ def test_edge_cases_empty_single_row_unseen_tier_identical_scores(
     assert np.isclose(scp_const.get_radius(0.10), 1.5)
     iv_const = scp_const.predict_intervals(np.array([100.0]), alpha=0.10)
     assert np.isclose(iv_const.lower[0], 98.5) and np.isclose(iv_const.upper[0], 101.5)
+
+
+def test_csv_mode_without_true_price_masks_observed_features(
+    market_and_model: tuple[MarketDataset, HybridValuationModel],
+    tmp_path: pytest.TempPathFactory,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """CSV mode without true_price must mask observed_price features and emit a leakage warning."""
+    ds, _ = market_and_model
+    csv_df = ds.test.iloc[:80].drop(columns=["true_price"]).copy()
+    csv_path = tmp_path / "no_true_price.csv"
+    csv_df.to_csv(csv_path, index=False)
+
+    csv_ds, used_fallback = _load_csv_dataset(str(csv_path), seed=42, stressed_size=30)
+    captured = capsys.readouterr()
+    assert used_fallback is True
+    assert "masking 'observed_price' input features" in captured.out
+
+    masked_model = HybridValuationModel(
+        curve=csv_ds.curve,
+        max_iter=50,
+        random_state=42,
+        use_observed_price=False,
+    ).fit(csv_ds.train)
+    baseline = masked_model.predict_baseline(csv_ds.test)
+    feats = masked_model._build_features(csv_ds.test, baseline, fit_encoder=False)
+    assert feats.shape[1] == 11  # 9 fundamental numeric features + 2 categorical features
+
+    res = run_benchmark_suite(dataset=csv_ds, latency_runs=2, use_observed_price=False)
+    assert all(np.isfinite(m.mae) and np.isfinite(m.rmse) for m in res.point_metrics)
+    assert all(np.isfinite(u.marginal_coverage) for u in res.uncertainty_metrics)

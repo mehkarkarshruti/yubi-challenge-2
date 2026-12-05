@@ -163,6 +163,7 @@ def run_benchmark_suite(
     alphas: tuple[float, ...] = (0.10, 0.05),
     latency_runs: int = 6,
     dataset: MarketDataset | None = None,
+    use_observed_price: bool = True,
 ) -> BenchmarkResult:
     """Run end-to-end training, conformal calibration, and nominal vs. stressed benchmarking."""
     t_start = time.perf_counter()
@@ -173,7 +174,11 @@ def run_benchmark_suite(
         else generate_synthetic_market(n_samples=n_samples, seed=seed, stressed_size=stressed_size)
     )
 
-    model = HybridValuationModel(curve=ds.curve, random_state=ds.seed).fit(ds.train)
+    model = HybridValuationModel(
+        curve=ds.curve,
+        random_state=ds.seed,
+        use_observed_price=use_observed_price,
+    ).fit(ds.train)
 
     # Fit conformal calibrators on the held-out calibration split
     scp = SplitConformalCalibrator(alphas=alphas).fit_from_model(model, ds.calibration)

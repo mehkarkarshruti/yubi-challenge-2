@@ -93,17 +93,23 @@ def format_report(result: BenchmarkResult) -> str:
     return "\n".join(sections)
 
 
-def _load_csv_dataset(csv_path: str, seed: int, stressed_size: int) -> MarketDataset:
+def _load_csv_dataset(csv_path: str, seed: int, stressed_size: int) -> tuple[MarketDataset, bool]:
     """Load out-of-sample CSV bond dataset and split into train/cal/test with synthetic stressed slice."""
     df = pd.read_csv(csv_path)
     missing = [col for col in REQUIRED_BOND_COLUMNS if col not in df.columns]
     if missing:
         raise ValueError(f"Input CSV is missing required columns: {missing}")
 
+    used_observed_fallback = False
     if "true_price" not in df.columns:
         if "observed_price" not in df.columns:
             raise ValueError("Input CSV must contain either 'true_price' or 'observed_price'.")
+        print(
+            "WARNING: 'true_price' column not found in CSV; using 'observed_price' as target "
+            "and masking 'observed_price' input features to prevent target leakage."
+        )
         df["true_price"] = df["observed_price"]
+        used_observed_fallback = True
     if "observed_price" not in df.columns:
         df["observed_price"] = df["true_price"]
     if "liquidity_tier" not in df.columns:
@@ -122,7 +128,7 @@ def _load_csv_dataset(csv_path: str, seed: int, stressed_size: int) -> MarketDat
     n_cal = int(round(n * 0.20))
 
     synthetic_ref = generate_synthetic_market(n_samples=100, seed=seed, stressed_size=stressed_size)
-    return MarketDataset(
+    dataset = MarketDataset(
         train=shuffled.iloc[:n_train].reset_index(drop=True),
         calibration=shuffled.iloc[n_train : n_train + n_cal].reset_index(drop=True),
         test=shuffled.iloc[n_train + n_cal :].reset_index(drop=True),
@@ -130,6 +136,7 @@ def _load_csv_dataset(csv_path: str, seed: int, stressed_size: int) -> MarketDat
         curve=default_yield_curve(),
         seed=seed,
     )
+    return dataset, used_observed_fallback
 
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
@@ -148,13 +155,19 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 def main(argv: Sequence[str] | None = None) -> int:
     """Execute end-to-end pipeline and print formatted summary tables."""
     args = parse_args(argv)
-    dataset = _load_csv_dataset(args.input, args.seed, args.stressed_size) if args.input else None
+    if args.input:
+        dataset, used_observed_fallback = _load_csv_dataset(args.input, args.seed, args.stressed_size)
+        use_observed_price = not used_observed_fallback
+    else:
+        dataset = None
+        use_observed_price = True
     result = run_benchmark_suite(
         n_samples=args.n_samples,
         stressed_size=args.stressed_size,
         seed=args.seed,
         latency_runs=args.latency_runs,
         dataset=dataset,
+        use_observed_price=use_observed_price,
     )
     print(format_report(result))
     return 0

@@ -28,6 +28,7 @@ class HybridValuationModel:
     min_samples_leaf: int = 20
     l2_regularization: float = 0.1
     random_state: int = 42
+    use_observed_price: bool = True
 
     def __post_init__(self) -> None:
         sorted_q = tuple(sorted(set(float(q) for q in self.quantiles)))
@@ -98,8 +99,9 @@ class HybridValuationModel:
     ) -> np.ndarray:
         """Construct sanitized numeric + encoded categorical feature matrix."""
         n = len(df)
+        n_numeric = 11 if self.use_observed_price else 9
         if n == 0:
-            return np.empty((0, 13), dtype=np.float64)
+            return np.empty((0, n_numeric + 2), dtype=np.float64)
         active_curve = curve if curve is not None else self.curve
 
         coupon = np.clip(
@@ -156,21 +158,19 @@ class HybridValuationModel:
         else:
             cat_encoded = self._encoder.transform(cat_df)
 
-        numeric = np.column_stack(
-            [
-                coupon,
-                maturity,
-                np.log1p(issue_size),
-                days_stale,
-                np.log1p(days_stale),
-                bid_ask,
-                obs_px,
-                obs_px - baseline,
-                baseline,
-                curve_rate,
-                rating_spread,
-            ]
-        )
+        numeric_cols = [
+            coupon,
+            maturity,
+            np.log1p(issue_size),
+            days_stale,
+            np.log1p(days_stale),
+            bid_ask,
+        ]
+        if self.use_observed_price:
+            numeric_cols.extend([obs_px, obs_px - baseline])
+        numeric_cols.extend([baseline, curve_rate, rating_spread])
+
+        numeric = np.column_stack(numeric_cols)
         features = np.hstack([numeric, cat_encoded])
         return np.nan_to_num(features, nan=0.0, posinf=1e6, neginf=-1e6)
 
