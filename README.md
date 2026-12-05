@@ -1,6 +1,6 @@
 # Illiquid Asset Valuation & Conformal Uncertainty Calibration
 
-> **Single-Command Run**: `make run` (builds and runs the Dockerized benchmark pipeline; use `make test` to run all 27 `pytest` invariants inside the container).
+> **Single-Command Run**: `make run` (builds and runs the Dockerized benchmark pipeline; use `make test` to run all 31 `pytest` invariants inside the container).
 
 Deterministic fixed-income valuation engine and distribution-free conformal uncertainty calibration for illiquid corporate bonds. Combines analytical yield-curve discounting with `HistGradientBoostingRegressor` residual and quantile models, calibrated via Split Conformal Prediction (SCP), Conformalized Quantile Regression (CQR), and liquidity-tier Mondrian Conformal Calibration.
 
@@ -9,6 +9,7 @@ Deterministic fixed-income valuation engine and distribution-free conformal unce
 ```text
 .
 ├── Dockerfile
+├── Makefile
 ├── pyproject.toml
 ├── README.md
 ├── SUBMISSION.md
@@ -37,13 +38,18 @@ Deterministic fixed-income valuation engine and distribution-free conformal unce
 ```bash
 python -m src.main
 ```
-Runs deterministic training (`n=1800`), calibration (`n=600`), nominal testing (`n=600`), and stressed-regime evaluation (`n=500`) in ~11 seconds, printing summary tables for 90% ($\alpha=0.10$) and 95% ($\alpha=0.05$) confidence levels.
+Runs deterministic training (`n=1800`), calibration (`n=600`), nominal testing (`n=600`), and stressed-regime evaluation (`n=500`) in ~8.6 seconds (Docker-verified), printing summary tables for 90% ($\alpha=0.10$) and 95% ($\alpha=0.05$) confidence levels.
+
+To evaluate an out-of-sample bond CSV dataset (falling back to `observed_price` if `true_price` is absent):
+```bash
+python -m src.main --input path/to/data.csv
+```
 
 ### Run the Automated Test Suite
 ```bash
 python -m pytest -v
 ```
-Executes all 27 invariant tests across fixed-income math and conformal calibration.
+Executes all 31 invariant tests across fixed-income math and conformal calibration (including multi-seed 12-seed coverage checks, small-sample `np.inf` conformal bounds, and edge cases).
 
 ### Run via Docker
 ```bash
