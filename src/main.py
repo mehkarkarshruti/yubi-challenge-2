@@ -87,7 +87,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--n-samples", type=int, default=3000, help="Total nominal dataset size.")
     parser.add_argument("--stressed-size", type=int, default=500, help="Stressed-regime dataset size.")
     parser.add_argument("--seed", type=int, default=42, help="Deterministic random seed.")
-    parser.add_argument("--latency-runs", type=int, default=15, help="Repeated inference runs for latency percentiles.")
+    parser.add_argument("--latency-runs", type=int, default=6, help="Repeated inference runs for latency percentiles.")
     return parser.parse_args(argv)
 
 

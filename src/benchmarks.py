@@ -160,7 +160,7 @@ def run_benchmark_suite(
     stressed_size: int = 500,
     seed: int = 42,
     alphas: tuple[float, ...] = (0.10, 0.05),
-    latency_runs: int = 15,
+    latency_runs: int = 6,
     dataset: MarketDataset | None = None,
 ) -> BenchmarkResult:
     """Run end-to-end training, conformal calibration, and nominal vs. stressed benchmarking."""

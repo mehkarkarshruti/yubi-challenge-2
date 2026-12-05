@@ -10,7 +10,7 @@ import pandas as pd
 from sklearn.ensemble import HistGradientBoostingRegressor
 from sklearn.preprocessing import OrdinalEncoder
 
-from src.fixed_income_math import BondSpec, YieldCurve, price_from_curve
+from src.fixed_income_math import YieldCurve
 from src.synthetic_market import RATING_BASE_SPREADS_BPS, default_yield_curve
 
 DEFAULT_QUANTILES: tuple[float, ...] = (0.025, 0.05, 0.95, 0.975)
@@ -22,8 +22,8 @@ class HybridValuationModel:
 
     curve: YieldCurve = field(default_factory=default_yield_curve)
     quantiles: tuple[float, ...] = DEFAULT_QUANTILES
-    max_iter: int = 250
-    learning_rate: float = 0.05
+    max_iter: int = 150
+    learning_rate: float = 0.07
     max_depth: int = 6
     min_samples_leaf: int = 20
     l2_regularization: float = 0.1
@@ -45,8 +45,9 @@ class HybridValuationModel:
         self._is_fitted: bool = False
 
     def predict_baseline(self, df: pd.DataFrame) -> np.ndarray:
-        """Compute analytical curve + rating-spread baseline fair value for each bond."""
-        if len(df) == 0:
+        """Compute vectorized analytical curve + rating-spread baseline fair value for each bond."""
+        n = len(df)
+        if n == 0:
             return np.empty(0, dtype=np.float64)
 
         coupons = np.nan_to_num(df["coupon_rate"].to_numpy(dtype=np.float64), nan=0.05, posinf=0.20, neginf=0.0)
@@ -58,19 +59,31 @@ class HybridValuationModel:
         maturities = np.clip(maturities, 0.05, 50.0)
 
         ratings = df["credit_rating"].astype(str).to_numpy()
-        baseline = np.empty(len(df), dtype=np.float64)
+        spreads = np.array([RATING_BASE_SPREADS_BPS.get(r, 200.0) for r in ratings], dtype=np.float64) * 1e-4
 
-        for i in range(len(df)):
-            bond = BondSpec(
-                coupon_rate=float(coupons[i]),
-                maturity_years=float(maturities[i]),
-                face_value=100.0,
-                frequency=2,
-            )
-            spread_bps = RATING_BASE_SPREADS_BPS.get(ratings[i], 200.0)
-            px = price_from_curve(bond, self.curve, spread_bps=spread_bps)
-            baseline[i] = float(np.clip(px, 1.0, 300.0))
+        freq = 2
+        dt = 1.0 / freq
+        face = 100.0
+        n_periods = np.ceil(maturities * freq - 1e-9).astype(np.int64)
+        max_periods = int(np.max(n_periods))
 
+        # Payment times t_{i, k} = T_i - (n_periods_i - 1 - k) * dt for k in 0..max_periods-1
+        k_idx = np.arange(max_periods, dtype=np.float64)[None, :]
+        # Shift so active payments are at the end: valid when k >= max_periods - n_periods
+        offset = (max_periods - 1) - k_idx
+        times = maturities[:, None] - offset * dt
+        valid = times > 1e-9
+
+        safe_times = np.where(valid, times, 0.0)
+        zero_rates = np.interp(safe_times, self.curve.tenors, self.curve.zero_rates)
+        dfs = np.where(valid, np.exp(-(zero_rates + spreads[:, None]) * safe_times), 0.0)
+
+        coupon_cf = (face * coupons / freq)[:, None]
+        cash_flows = np.where(valid, coupon_cf, 0.0)
+        cash_flows[:, -1] += face
+
+        baseline = np.sum(cash_flows * dfs, axis=1)
+        baseline = np.clip(baseline, 1.0, 300.0)
         return np.nan_to_num(baseline, nan=100.0, posinf=300.0, neginf=1.0)
 
     def _build_features(self, df: pd.DataFrame, baseline: np.ndarray, *, fit_encoder: bool) -> np.ndarray:
