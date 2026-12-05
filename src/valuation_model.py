@@ -44,11 +44,13 @@ class HybridValuationModel:
         self._quantile_models: dict[float, HistGradientBoostingRegressor] = {}
         self._is_fitted: bool = False
 
-    def predict_baseline(self, df: pd.DataFrame) -> np.ndarray:
+    def predict_baseline(self, df: pd.DataFrame, curve: YieldCurve | None = None) -> np.ndarray:
         """Compute vectorized analytical curve + rating-spread baseline fair value for each bond."""
         n = len(df)
         if n == 0:
             return np.empty(0, dtype=np.float64)
+
+        active_curve = curve if curve is not None else self.curve
 
         coupons = np.nan_to_num(df["coupon_rate"].to_numpy(dtype=np.float64), nan=0.05, posinf=0.20, neginf=0.0)
         coupons = np.clip(coupons, 0.0, 0.25)
@@ -75,7 +77,7 @@ class HybridValuationModel:
         valid = times > 1e-9
 
         safe_times = np.where(valid, times, 0.0)
-        zero_rates = np.interp(safe_times, self.curve.tenors, self.curve.zero_rates)
+        zero_rates = np.interp(safe_times, active_curve.tenors, active_curve.zero_rates)
         dfs = np.where(valid, np.exp(-(zero_rates + spreads[:, None]) * safe_times), 0.0)
 
         coupon_cf = (face * coupons / freq)[:, None]
@@ -86,11 +88,19 @@ class HybridValuationModel:
         baseline = np.clip(baseline, 1.0, 300.0)
         return np.nan_to_num(baseline, nan=100.0, posinf=300.0, neginf=1.0)
 
-    def _build_features(self, df: pd.DataFrame, baseline: np.ndarray, *, fit_encoder: bool) -> np.ndarray:
+    def _build_features(
+        self,
+        df: pd.DataFrame,
+        baseline: np.ndarray,
+        *,
+        fit_encoder: bool,
+        curve: YieldCurve | None = None,
+    ) -> np.ndarray:
         """Construct sanitized numeric + encoded categorical feature matrix."""
         n = len(df)
         if n == 0:
-            return np.empty((0, 12), dtype=np.float64)
+            return np.empty((0, 13), dtype=np.float64)
+        active_curve = curve if curve is not None else self.curve
 
         coupon = np.clip(
             np.nan_to_num(df["coupon_rate"].to_numpy(dtype=np.float64), nan=0.05, posinf=0.25, neginf=0.0),
@@ -136,7 +146,7 @@ class HybridValuationModel:
         else:
             obs_px = baseline.copy()
 
-        curve_rate = np.asarray(self.curve.zero_rate(maturity), dtype=np.float64)
+        curve_rate = np.asarray(active_curve.zero_rate(maturity), dtype=np.float64)
         ratings = df["credit_rating"].astype(str).to_numpy()
         rating_spread = np.array([RATING_BASE_SPREADS_BPS.get(r, 200.0) for r in ratings], dtype=np.float64)
 
@@ -204,15 +214,15 @@ class HybridValuationModel:
         if not self._is_fitted or self._point_model is None:
             raise RuntimeError("HybridValuationModel must be fitted before calling predict.")
 
-    def predict(self, df: pd.DataFrame) -> np.ndarray:
+    def predict(self, df: pd.DataFrame, curve: YieldCurve | None = None) -> np.ndarray:
         """Predict fair-value bond prices combining analytical baseline and learned residuals."""
         self._require_fitted()
         assert self._point_model is not None
         if len(df) == 0:
             return np.empty(0, dtype=np.float64)
 
-        baseline = self.predict_baseline(df)
-        X = self._build_features(df, baseline, fit_encoder=False)
+        baseline = self.predict_baseline(df, curve=curve)
+        X = self._build_features(df, baseline, fit_encoder=False, curve=curve)
         pred_residual = self._point_model.predict(X)
         preds = np.clip(baseline + pred_residual, 1.0, 300.0)
         return np.nan_to_num(preds, nan=100.0, posinf=300.0, neginf=1.0)
@@ -221,6 +231,7 @@ class HybridValuationModel:
         self,
         df: pd.DataFrame,
         quantiles: Iterable[float] | None = None,
+        curve: YieldCurve | None = None,
     ) -> dict[float, np.ndarray]:
         """Predict monotonic fair-value quantiles for the requested quantile levels."""
         self._require_fitted()
@@ -232,8 +243,8 @@ class HybridValuationModel:
         if len(df) == 0:
             return {q: np.empty(0, dtype=np.float64) for q in req_q}
 
-        baseline = self.predict_baseline(df)
-        X = self._build_features(df, baseline, fit_encoder=False)
+        baseline = self.predict_baseline(df, curve=curve)
+        X = self._build_features(df, baseline, fit_encoder=False, curve=curve)
 
         raw_matrix = np.column_stack(
             [np.clip(baseline + self._quantile_models[q].predict(X), 1.0, 300.0) for q in req_q]
@@ -248,11 +259,12 @@ class HybridValuationModel:
         self,
         df: pd.DataFrame,
         alpha: float = 0.10,
+        curve: YieldCurve | None = None,
     ) -> tuple[np.ndarray, np.ndarray]:
         """Return raw (lower, upper) quantile predictions for nominal miscoverage alpha."""
         if not (0.0 < alpha < 1.0):
             raise ValueError("alpha must be strictly in (0, 1).")
         q_low = round(alpha / 2.0, 6)
         q_high = round(1.0 - alpha / 2.0, 6)
-        preds = self.predict_quantiles(df, quantiles=(q_low, q_high))
+        preds = self.predict_quantiles(df, quantiles=(q_low, q_high), curve=curve)
         return preds[q_low], preds[q_high]

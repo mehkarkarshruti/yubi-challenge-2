@@ -10,6 +10,7 @@ from src.conformal_calibrator import (
     CQRCalibrator,
     MondrianConformalCalibrator,
     SplitConformalCalibrator,
+    _conformal_quantile,
     evaluate_intervals,
 )
 from src.synthetic_market import MarketDataset, generate_synthetic_market
@@ -178,3 +179,88 @@ def test_deterministic_seed_reproducibility() -> None:
         assert u_a.worst_group_coverage == u_b.worst_group_coverage
         assert u_a.mean_width == u_b.mean_width
         assert u_a.winkler_score == u_b.winkler_score
+
+
+def test_small_sample_infinite_conformal_bound() -> None:
+    """When ceil((n+1)*(1-alpha)) > n (e.g. n=10, alpha=0.05), conformal quantile must be +inf."""
+    scores = np.linspace(0.5, 5.0, 10)
+    assert np.isinf(_conformal_quantile(scores, alpha=0.05))
+
+    y_cal = np.full(10, 100.0)
+    y_pred_cal = y_cal + np.linspace(-2.0, 2.0, 10)
+    scp = SplitConformalCalibrator(alphas=(0.05,)).fit(y_cal, y_pred_cal)
+    iv = scp.predict_intervals(np.array([100.0, 102.0]), alpha=0.05)
+    assert np.all(iv.lower == 0.0)
+    assert np.all(np.isposinf(iv.upper))
+
+
+@pytest.mark.parametrize("alpha", [0.10, 0.05])
+def test_multi_seed_mean_coverage_across_12_seeds(alpha: float) -> None:
+    """Mean empirical coverage across 12 independent seeds must be >= 1 - alpha - 0.01."""
+    scp_covs: list[float] = []
+    cqr_covs: list[float] = []
+    mond_covs: list[float] = []
+
+    for seed in range(1, 13):
+        ds = generate_synthetic_market(n_samples=800, seed=seed, stressed_size=50)
+        model = HybridValuationModel(curve=ds.curve, max_iter=80, random_state=seed).fit(ds.train)
+        y_test = ds.test["true_price"].to_numpy(dtype=np.float64)
+        g_test = ds.test["liquidity_tier"].astype(str).to_numpy()
+        pt_test = model.predict(ds.test)
+        q_lo, q_hi = model.predict_interval_bounds(ds.test, alpha=alpha)
+
+        scp = SplitConformalCalibrator(alphas=(alpha,)).fit_from_model(model, ds.calibration)
+        cqr = CQRCalibrator(alphas=(alpha,)).fit_from_model(model, ds.calibration)
+        mond = MondrianConformalCalibrator(alphas=(alpha,), mode="cqr").fit_from_model(model, ds.calibration)
+
+        scp_covs.append(float(evaluate_intervals(y_test, scp.predict_intervals(pt_test, alpha=alpha))["coverage"]))
+        cqr_covs.append(
+            float(evaluate_intervals(y_test, cqr.predict_intervals(q_lo, q_hi, point_pred=pt_test, alpha=alpha))["coverage"])
+        )
+        mond_covs.append(
+            float(
+                evaluate_intervals(
+                    y_test,
+                    mond.predict_intervals(g_test, q_low=q_lo, q_high=q_hi, y_pred=pt_test, alpha=alpha),
+                )["coverage"]
+            )
+        )
+
+    target = 1.0 - alpha - 0.01
+    assert np.mean(scp_covs) >= target
+    assert np.mean(cqr_covs) >= target
+    assert np.mean(mond_covs) >= target
+
+
+def test_edge_cases_empty_single_row_unseen_tier_identical_scores(
+    market_and_model: tuple[MarketDataset, HybridValuationModel],
+) -> None:
+    """Verify empty DataFrame, single-row DataFrame, unseen liquidity tier, and identical scores."""
+    ds, model = market_and_model
+
+    # 1. Empty DataFrame
+    empty_df = ds.test.iloc[:0].copy()
+    assert model.predict_baseline(empty_df).size == 0
+    assert model.predict(empty_df).size == 0
+    q_empty = model.predict_quantiles(empty_df)
+    assert all(v.size == 0 for v in q_empty.values())
+
+    # 2. Single-row DataFrame
+    single_df = ds.test.iloc[:1].copy()
+    pt_single = model.predict(single_df)
+    q_lo_s, q_hi_s = model.predict_interval_bounds(single_df, alpha=0.10)
+    assert pt_single.shape == (1,) and np.isfinite(pt_single[0])
+    assert q_lo_s.shape == (1,) and q_hi_s.shape == (1,) and q_lo_s[0] <= q_hi_s[0]
+
+    # 3. Unseen liquidity tier falls back to global conformal quantile
+    mond = MondrianConformalCalibrator(alphas=(0.10,), mode="scp").fit_from_model(model, ds.calibration)
+    iv_unseen = mond.predict_intervals(np.array(["never_seen_tier"]), y_pred=pt_single, alpha=0.10)
+    assert np.isclose(iv_unseen.widths[0], 2.0 * mond._global_q[0.10])
+
+    # 4. All-identical nonconformity scores
+    y_const = np.full(50, 100.0)
+    y_hat_const = np.full(50, 98.5)
+    scp_const = SplitConformalCalibrator(alphas=(0.10,)).fit(y_const, y_hat_const)
+    assert np.isclose(scp_const.get_radius(0.10), 1.5)
+    iv_const = scp_const.predict_intervals(np.array([100.0]), alpha=0.10)
+    assert np.isclose(iv_const.lower[0], 98.5) and np.isclose(iv_const.upper[0], 101.5)

@@ -1,5 +1,7 @@
 # Illiquid Asset Valuation & Conformal Uncertainty Calibration
 
+> **Single-Command Run**: `make run` (builds and runs the Dockerized benchmark pipeline; use `make test` to run all 27 `pytest` invariants inside the container).
+
 Deterministic fixed-income valuation engine and distribution-free conformal uncertainty calibration for illiquid corporate bonds. Combines analytical yield-curve discounting with `HistGradientBoostingRegressor` residual and quantile models, calibrated via Split Conformal Prediction (SCP), Conformalized Quantile Regression (CQR), and liquidity-tier Mondrian Conformal Calibration.
 
 ## Repository Layout

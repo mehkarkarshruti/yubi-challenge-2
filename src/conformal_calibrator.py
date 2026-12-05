@@ -48,7 +48,9 @@ def _conformal_quantile(scores: np.ndarray, alpha: float) -> float:
     if n == 0:
         raise ValueError("Calibration scores must not be empty.")
     k = int(np.ceil((n + 1) * (1.0 - alpha)))
-    idx = min(max(k - 1, 0), n - 1)
+    if k > n:
+        return float(np.inf)
+    idx = max(k - 1, 0)
     sorted_scores = np.sort(clean)
     return float(sorted_scores[idx])
 
@@ -58,15 +60,19 @@ def _finalize_bounds(
     upper: np.ndarray,
     point: np.ndarray,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Ensure finite, non-negative, non-crossing bounds."""
+    """Ensure non-negative, non-crossing bounds while preserving +inf upper bounds."""
     pt = np.clip(_sanitize_array(point, fallback=100.0), 0.0, 1e6)
     lo = np.clip(_sanitize_array(lower, fallback=0.0), 0.0, 1e6)
-    hi = np.clip(_sanitize_array(upper, fallback=100.0), 0.0, 1e6)
 
-    # Guard against inverted bounds (possible when CQR q_alpha < 0 and raw quantiles are close)
-    mid = 0.5 * (lo + hi)
+    hi_raw = np.asarray(upper, dtype=np.float64).reshape(-1)
+    hi = np.where(np.isnan(hi_raw), 100.0, hi_raw)
+    hi = np.where(np.isneginf(hi), 0.0, hi)
+    hi = np.where(np.isposinf(hi), np.inf, np.clip(hi, 0.0, 1e6))
+
+    # Guard against inverted finite bounds (possible when CQR q_alpha < 0 and raw quantiles are close)
     inverted = lo > hi
     if np.any(inverted):
+        mid = 0.5 * (lo + np.where(np.isposinf(hi), lo, hi))
         lo = np.where(inverted, mid, lo)
         hi = np.where(inverted, mid, hi)
     return lo, hi, pt

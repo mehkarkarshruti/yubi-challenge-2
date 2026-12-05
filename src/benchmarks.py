@@ -16,7 +16,8 @@ from src.conformal_calibrator import (
     MondrianConformalCalibrator,
     SplitConformalCalibrator,
 )
-from src.synthetic_market import MarketDataset, generate_synthetic_market
+from src.fixed_income_math import YieldCurve
+from src.synthetic_market import MarketDataset, default_yield_curve, generate_synthetic_market
 from src.valuation_model import HybridValuationModel
 
 
@@ -188,17 +189,18 @@ def run_benchmark_suite(
     point_results: list[PointMetrics] = []
     uncertainty_results: list[UncertaintyMetrics] = []
 
-    regimes: tuple[tuple[str, pd.DataFrame], ...] = (
-        ("nominal", ds.test),
-        ("stressed", ds.stressed),
+    stressed_curve = default_yield_curve(shift_bps=50.0)
+    regimes: tuple[tuple[str, pd.DataFrame, YieldCurve], ...] = (
+        ("nominal", ds.test, ds.curve),
+        ("stressed", ds.stressed, stressed_curve),
     )
 
-    for regime_name, df_eval in regimes:
+    for regime_name, df_eval, eval_curve in regimes:
         y_true = df_eval["true_price"].to_numpy(dtype=np.float64)
         groups = df_eval["liquidity_tier"].astype(str).to_numpy()
 
-        baseline_pred = model.predict_baseline(df_eval)
-        hybrid_pred = model.predict(df_eval)
+        baseline_pred = model.predict_baseline(df_eval, curve=eval_curve)
+        hybrid_pred = model.predict(df_eval, curve=eval_curve)
 
         point_results.append(
             compute_point_metrics(y_true, baseline_pred, regime=regime_name, model_name="Analytical Baseline")
@@ -210,33 +212,33 @@ def run_benchmark_suite(
         for alpha in alphas:
             z_val = float(norm.ppf(1.0 - alpha / 2.0))
 
-            def _gauss_fn(a: float = alpha, z: float = z_val) -> ConformalIntervals:
-                pt = model.predict(df_eval)
+            def _gauss_fn(a: float = alpha, z: float = z_val, c: YieldCurve = eval_curve) -> ConformalIntervals:
+                pt = model.predict(df_eval, curve=c)
                 lo = np.maximum(0.0, pt - z * cal_sigma)
                 hi = pt + z * cal_sigma
                 return ConformalIntervals(lower=lo, upper=hi, point=pt, alpha=a)
 
-            def _uncal_q_fn(a: float = alpha) -> ConformalIntervals:
-                pt = model.predict(df_eval)
-                ql, qh = model.predict_interval_bounds(df_eval, alpha=a)
+            def _uncal_q_fn(a: float = alpha, c: YieldCurve = eval_curve) -> ConformalIntervals:
+                pt = model.predict(df_eval, curve=c)
+                ql, qh = model.predict_interval_bounds(df_eval, alpha=a, curve=c)
                 return ConformalIntervals(lower=np.maximum(0.0, ql), upper=qh, point=pt, alpha=a)
 
-            def _scp_fn(a: float = alpha) -> ConformalIntervals:
-                pt = model.predict(df_eval)
+            def _scp_fn(a: float = alpha, c: YieldCurve = eval_curve) -> ConformalIntervals:
+                pt = model.predict(df_eval, curve=c)
                 return scp.predict_intervals(pt, alpha=a)
 
-            def _cqr_fn(a: float = alpha) -> ConformalIntervals:
-                pt = model.predict(df_eval)
-                ql, qh = model.predict_interval_bounds(df_eval, alpha=a)
+            def _cqr_fn(a: float = alpha, c: YieldCurve = eval_curve) -> ConformalIntervals:
+                pt = model.predict(df_eval, curve=c)
+                ql, qh = model.predict_interval_bounds(df_eval, alpha=a, curve=c)
                 return cqr.predict_intervals(ql, qh, point_pred=pt, alpha=a)
 
-            def _mond_scp_fn(a: float = alpha) -> ConformalIntervals:
-                pt = model.predict(df_eval)
+            def _mond_scp_fn(a: float = alpha, c: YieldCurve = eval_curve) -> ConformalIntervals:
+                pt = model.predict(df_eval, curve=c)
                 return mondrian_scp.predict_intervals(groups, y_pred=pt, alpha=a)
 
-            def _mond_cqr_fn(a: float = alpha) -> ConformalIntervals:
-                pt = model.predict(df_eval)
-                ql, qh = model.predict_interval_bounds(df_eval, alpha=a)
+            def _mond_cqr_fn(a: float = alpha, c: YieldCurve = eval_curve) -> ConformalIntervals:
+                pt = model.predict(df_eval, curve=c)
+                ql, qh = model.predict_interval_bounds(df_eval, alpha=a, curve=c)
                 return mondrian_cqr.predict_intervals(groups, q_low=ql, q_high=qh, y_pred=pt, alpha=a)
 
             methods: tuple[tuple[str, Callable[[], ConformalIntervals]], ...] = (

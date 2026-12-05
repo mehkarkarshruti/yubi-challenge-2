@@ -5,7 +5,21 @@ from __future__ import annotations
 import argparse
 from typing import Sequence
 
+import numpy as np
+import pandas as pd
+
 from src.benchmarks import BenchmarkResult, PointMetrics, UncertaintyMetrics, run_benchmark_suite
+from src.synthetic_market import MarketDataset, assign_liquidity_tier, default_yield_curve, generate_synthetic_market
+
+REQUIRED_BOND_COLUMNS: tuple[str, ...] = (
+    "coupon_rate",
+    "maturity_years",
+    "credit_rating",
+    "sector",
+    "issue_size_mm",
+    "days_since_last_trade",
+    "bid_ask_spread_bps",
+)
 
 
 def _format_point_table(rows: list[PointMetrics]) -> str:
@@ -79,11 +93,51 @@ def format_report(result: BenchmarkResult) -> str:
     return "\n".join(sections)
 
 
+def _load_csv_dataset(csv_path: str, seed: int, stressed_size: int) -> MarketDataset:
+    """Load out-of-sample CSV bond dataset and split into train/cal/test with synthetic stressed slice."""
+    df = pd.read_csv(csv_path)
+    missing = [col for col in REQUIRED_BOND_COLUMNS if col not in df.columns]
+    if missing:
+        raise ValueError(f"Input CSV is missing required columns: {missing}")
+
+    if "true_price" not in df.columns:
+        if "observed_price" not in df.columns:
+            raise ValueError("Input CSV must contain either 'true_price' or 'observed_price'.")
+        df["true_price"] = df["observed_price"]
+    if "observed_price" not in df.columns:
+        df["observed_price"] = df["true_price"]
+    if "liquidity_tier" not in df.columns:
+        df["liquidity_tier"] = assign_liquidity_tier(
+            df["days_since_last_trade"].to_numpy(dtype=np.float64),
+            df["bid_ask_spread_bps"].to_numpy(dtype=np.float64),
+        )
+
+    n = len(df)
+    if n < 30:
+        raise ValueError("Input CSV must contain at least 30 rows for train/calibration/test splits.")
+
+    rng = np.random.default_rng(seed)
+    shuffled = df.iloc[rng.permutation(n)].reset_index(drop=True)
+    n_train = int(round(n * 0.60))
+    n_cal = int(round(n * 0.20))
+
+    synthetic_ref = generate_synthetic_market(n_samples=100, seed=seed, stressed_size=stressed_size)
+    return MarketDataset(
+        train=shuffled.iloc[:n_train].reset_index(drop=True),
+        calibration=shuffled.iloc[n_train : n_train + n_cal].reset_index(drop=True),
+        test=shuffled.iloc[n_train + n_cal :].reset_index(drop=True),
+        stressed=synthetic_ref.stressed,
+        curve=default_yield_curve(),
+        seed=seed,
+    )
+
+
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     """Parse CLI arguments."""
     parser = argparse.ArgumentParser(
         description="Run illiquid corporate bond valuation and conformal uncertainty benchmarks."
     )
+    parser.add_argument("--input", type=str, default=None, help="Optional path to input bond CSV dataset.")
     parser.add_argument("--n-samples", type=int, default=3000, help="Total nominal dataset size.")
     parser.add_argument("--stressed-size", type=int, default=500, help="Stressed-regime dataset size.")
     parser.add_argument("--seed", type=int, default=42, help="Deterministic random seed.")
@@ -94,11 +148,13 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 def main(argv: Sequence[str] | None = None) -> int:
     """Execute end-to-end pipeline and print formatted summary tables."""
     args = parse_args(argv)
+    dataset = _load_csv_dataset(args.input, args.seed, args.stressed_size) if args.input else None
     result = run_benchmark_suite(
         n_samples=args.n_samples,
         stressed_size=args.stressed_size,
         seed=args.seed,
         latency_runs=args.latency_runs,
+        dataset=dataset,
     )
     print(format_report(result))
     return 0
